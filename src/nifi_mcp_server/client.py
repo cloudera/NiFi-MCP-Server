@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import time
+import uuid
 from typing import Any, Dict, Optional, Tuple, List
 from functools import lru_cache
 
@@ -138,7 +141,43 @@ class NiFiClient:
 
 	def get_process_group(self, pg_id: str) -> Dict[str, Any]:
 		return self._get(f"flow/process-groups/{pg_id}")
-	
+
+	def move_components_to_process_group(
+		self,
+		source_group_id: str,
+		target_group_id: str,
+		processor_ids: List[str],
+		connection_ids: List[str]
+	) -> Dict[str, Any]:
+		"""Move existing components to another process group via the snippet API. Requires NIFI_READONLY=false.
+		Every connection touching a moved component must be included or NiFi refuses the move."""
+		flow = self.get_process_group(source_group_id)["processGroupFlow"]["flow"]
+		processors = {p["id"]: p for p in flow.get("processors", [])}
+		connections = {c["id"]: c for c in flow.get("connections", [])}
+		snippet: Dict[str, Any] = {
+			"parentGroupId": source_group_id,
+			"processors": {},
+			"connections": {},
+			"funnels": {},
+			"inputPorts": {},
+			"outputPorts": {},
+			"remoteProcessGroups": {},
+			"processGroups": {},
+			"labels": {},
+		}
+		for pid in processor_ids:
+			rev = processors[pid]["revision"]
+			snippet["processors"][pid] = {"clientId": rev.get("clientId"), "version": rev["version"]}
+		for cid in connection_ids:
+			rev = connections[cid]["revision"]
+			snippet["connections"][cid] = {"clientId": rev.get("clientId"), "version": rev["version"]}
+		created = self._post("snippets", {"disconnectedNodeAcknowledged": False, "snippet": snippet})
+		snippet_id = created["snippet"]["id"]
+		return self._put(
+			f"snippets/{snippet_id}",
+			{"disconnectedNodeAcknowledged": False, "snippet": {"id": snippet_id, "parentGroupId": target_group_id}}
+		)
+
 	def create_process_group(self, parent_id: str, name: str, position_x: float = 0.0, position_y: float = 0.0) -> Dict[str, Any]:
 		"""Create a process group within a parent process group. Requires NIFI_READONLY=false."""
 		return self._post(
@@ -168,7 +207,7 @@ class NiFiClient:
 	def delete_process_group(self, pg_id: str, version: int, disconnected_ack: bool = False) -> Dict[str, Any]:
 		"""Delete a process group. Requires NIFI_READONLY=false.
 		
-		Note: Process group must be empty (no processors, connections, or child groups).
+		All components inside must be stopped and all connection queues emptied first.
 		"""
 		return self._delete(
 			f"process-groups/{pg_id}",
@@ -504,13 +543,18 @@ class NiFiClient:
 		)
 	
 	def empty_connection_queue(self, connection_id: str) -> Dict[str, Any]:
-		"""Drop all flowfiles from a connection's queue. Requires NIFI_READONLY=false.
+		"""Drop all flowfiles from a connection's queue and wait until the drop completes.
 		
-		Warning: This permanently deletes flowfiles. Use with caution.
+		Requires NIFI_READONLY=false. Warning: This permanently deletes flowfiles.
 		"""
-		return self._post(
+		created = self._post(
 			f"flowfile-queues/{connection_id}/drop-requests",
 			{}
+		)
+		drop_id = created["dropRequest"]["id"]
+		return self._poll_until(
+			f"flowfile-queues/{connection_id}/drop-requests/{drop_id}",
+			lambda d: d.get("dropRequest", {}).get("finished", False),
 		)
 	
 	def enable_controller_service(self, service_id: str, version: int) -> Dict[str, Any]:
@@ -837,4 +881,251 @@ class NiFiClient:
 			params={"version": version}
 		)
 
+	# ===== UI-parity: layout, annotations, flow export/import, queues, provenance =====
 
+	_COMPONENT_PATHS = {
+		"processor": "processors/{id}",
+		"input_port": "input-ports/{id}",
+		"output_port": "output-ports/{id}",
+		"label": "labels/{id}",
+		"funnel": "funnels/{id}",
+		"process_group": "process-groups/{id}",
+	}
+
+	def _poll_until(self, path, done, timeout=20.0, interval=0.3):
+		deadline = time.time() + timeout
+		data = {}
+		while time.time() < deadline:
+			data = self._get(path)
+			if done(data):
+				return data
+			time.sleep(interval)
+		return data
+
+	def reposition_component(self, component_type, component_id, x, y):
+		"""Reposition any canvas component by fetching its current entity and moving it."""
+		path = self._COMPONENT_PATHS.get(component_type)
+		if not path:
+			raise NiFiError(f"Unsupported component_type '{component_type}'. Use one of: {', '.join(self._COMPONENT_PATHS)}")
+		entity = self._get(path.format(id=component_id))
+		component = entity["component"]
+		component["position"] = {"x": x, "y": y}
+		return self._put(path.format(id=component_id), {"revision": entity["revision"], "component": component})
+
+	def update_connection(self, connection_id, updates):
+		"""Merge updates (name, bends, backpressure, load balancing...) into a connection."""
+		entity = self._get(f"connections/{connection_id}")
+		component = entity["component"]
+		component.update(updates)
+		return self._put(f"connections/{connection_id}", {"revision": entity["revision"], "component": component})
+
+	def list_labels(self, pg_id):
+		return self._get(f"process-groups/{pg_id}/labels")
+
+	def create_label(self, pg_id, text, x, y, width=200.0, height=50.0, style=None):
+		return self._post(f"process-groups/{pg_id}/labels", {
+			"revision": {"version": 0},
+			"component": {
+				"parentGroupId": pg_id,
+				"label": text,
+				"position": {"x": x, "y": y},
+				"width": width,
+				"height": height,
+				"style": style or {"fontSize": "12px"},
+			},
+		})
+
+	def update_label(self, label_id, text=None, x=None, y=None, width=None, height=None, style=None):
+		entity = self._get(f"labels/{label_id}")
+		component = entity["component"]
+		if text is not None:
+			component["label"] = text
+		if x is not None or y is not None:
+			pos = component.get("position") or {}
+			component["position"] = {"x": x if x is not None else pos.get("x", 0.0), "y": y if y is not None else pos.get("y", 0.0)}
+		if width is not None:
+			component["width"] = width
+		if height is not None:
+			component["height"] = height
+		if style is not None:
+			component["style"] = style
+		return self._put(f"labels/{label_id}", {"revision": entity["revision"], "component": component})
+
+	def delete_label(self, label_id):
+		entity = self._get(f"labels/{label_id}")
+		return self._delete(f"labels/{label_id}", params={"version": entity["revision"]["version"]})
+
+	def list_funnels(self, pg_id):
+		return self._get(f"process-groups/{pg_id}/funnels")
+
+	def create_funnel(self, pg_id, x, y):
+		return self._post(f"process-groups/{pg_id}/funnels", {
+			"revision": {"version": 0},
+			"component": {"parentGroupId": pg_id, "position": {"x": x, "y": y}},
+		})
+
+	def delete_funnel(self, funnel_id):
+		entity = self._get(f"funnels/{funnel_id}")
+		return self._delete(f"funnels/{funnel_id}", params={"version": entity["revision"]["version"]})
+
+	def update_process_group_details(self, pg_id, name=None, comments=None, x=None, y=None):
+		entity = self._get(f"process-groups/{pg_id}")
+		component = entity["component"]
+		if name is not None:
+			component["name"] = name
+		if comments is not None:
+			component["comments"] = comments
+		if x is not None or y is not None:
+			pos = component.get("position") or {}
+			component["position"] = {"x": x if x is not None else pos.get("x", 0.0), "y": y if y is not None else pos.get("y", 0.0)}
+		return self._put(f"process-groups/{pg_id}", {"revision": entity["revision"], "component": component})
+
+	def export_process_group(self, pg_id, include_referenced_services=False, include_component_state=False):
+		"""Download a process group as a NiFi flow definition (replacement for removed Templates)."""
+		return self._get(f"process-groups/{pg_id}/download", params={
+			"includeReferencedServices": str(include_referenced_services).lower(),
+			"includeComponentState": str(include_component_state).lower(),
+		})
+
+	def import_process_group(self, parent_id, flow_definition, group_name=None, x=0.0, y=0.0):
+		"""Upload a flow definition as a new process group under parent_id."""
+		content = flow_definition if isinstance(flow_definition, str) else json.dumps(flow_definition)
+		if group_name is None:
+			try:
+				group_name = json.loads(content)["flowContents"]["name"]
+			except Exception:
+				group_name = "Imported Flow"
+		resp = self.session.post(
+			self._url(f"process-groups/{parent_id}/process-groups/upload"),
+			data={"groupName": group_name, "positionX": str(x), "positionY": str(y), "clientId": str(uuid.uuid4())},
+			files={"file": ("flow.json", content.encode("utf-8"), "application/json")},
+			timeout=self.timeout,
+		)
+		if not resp.ok:
+			raise NiFiError(
+				f"POST process-groups/{parent_id}/process-groups/upload failed: {resp.reason}",
+				status_code=resp.status_code,
+				response_body=resp.text or "(empty response)",
+			)
+		return resp.json()
+
+	def empty_all_queues_in_process_group(self, pg_id):
+		created = self._post(f"process-groups/{pg_id}/empty-all-connections-requests", {})
+		drop_id = created["dropRequest"]["id"]
+		return self._poll_until(
+			f"process-groups/{pg_id}/empty-all-connections-requests/{drop_id}",
+			lambda d: d.get("dropRequest", {}).get("finished", False),
+		)
+
+	# ===== UI-parity batch 3: controller settings, reporting tasks, analysis rules, history =====
+
+	_EXTENSION_TYPE_PATHS = {
+		"processor": "flow/processor-types",
+		"controller_service": "flow/controller-service-types",
+		"reporting_task": "flow/reporting-task-types",
+		"flow_analysis_rule": "flow/flow-analysis-rule-types",
+		"parameter_provider": "flow/parameter-provider-types",
+		"connector": "flow/connector-types",
+		"prioritizer": "flow/prioritizers",
+		"registry_client": "controller/registry-types",
+	}
+
+	def get_extension_types(self, kind):
+		path = self._EXTENSION_TYPE_PATHS.get(kind)
+		if not path:
+			raise NiFiError(f"Unsupported kind '{kind}'. Use one of: {', '.join(self._EXTENSION_TYPE_PATHS)}")
+		return self._get(path)
+
+	def get_flow_history(self, offset=0, count=20, source_id=None):
+		params = {"offset": offset, "count": count}
+		if source_id:
+			params["sourceId"] = source_id
+		return self._get("flow/history", params=params)
+
+	def purge_flow_history(self, end_date):
+		return self._delete("controller/history", params={"endDate": end_date})
+
+	def list_reporting_tasks(self):
+		return self._get("flow/reporting-tasks")
+
+	def create_reporting_task(self, task_type, bundle_group, bundle_artifact, bundle_version, name, properties=None):
+		component = {
+			"type": task_type,
+			"name": name,
+			"bundle": {"group": bundle_group, "artifact": bundle_artifact, "version": bundle_version},
+		}
+		if properties:
+			component["properties"] = properties
+		return self._post("controller/reporting-tasks", {
+			"revision": {"version": 0},
+			"disconnectedNodeAcknowledged": False,
+			"component": component,
+		})
+
+	def update_reporting_task(self, task_id, updates):
+		entity = self._get(f"reporting-tasks/{task_id}")
+		component = entity["component"]
+		if "properties" in updates and isinstance(updates["properties"], dict):
+			merged = dict(component.get("properties") or {})
+			merged.update(updates["properties"])
+			updates = dict(updates, properties=merged)
+		component.update(updates)
+		return self._put(f"reporting-tasks/{task_id}", {"revision": entity["revision"], "component": component})
+
+	def set_reporting_task_state(self, task_id, state, version):
+		state = state.upper()
+		if state not in ("RUNNING", "STOPPED", "DISABLED"):
+			raise NiFiError("state must be RUNNING, STOPPED or DISABLED")
+		return self._put(f"reporting-tasks/{task_id}/run-status", {"revision": {"version": version}, "state": state})
+
+	def delete_reporting_task(self, task_id, version):
+		return self._delete(f"reporting-tasks/{task_id}", params={"version": version, "disconnectedNodeAcknowledged": "false"})
+
+	def list_flow_analysis_rules(self):
+		return self._get("controller/flow-analysis-rules")
+
+	def create_flow_analysis_rule(self, rule_type, bundle_group, bundle_artifact, bundle_version, name=None, properties=None):
+		component = {
+			"type": rule_type,
+			"bundle": {"group": bundle_group, "artifact": bundle_artifact, "version": bundle_version},
+		}
+		if name:
+			component["name"] = name
+		if properties:
+			component["properties"] = properties
+		return self._post("controller/flow-analysis-rules", {
+			"revision": {"version": 0},
+			"disconnectedNodeAcknowledged": False,
+			"component": component,
+		})
+
+	def update_flow_analysis_rule(self, rule_id, updates):
+		entity = self._get(f"controller/flow-analysis-rules/{rule_id}")
+		component = entity["component"]
+		if "properties" in updates and isinstance(updates["properties"], dict):
+			merged = dict(component.get("properties") or {})
+			merged.update(updates["properties"])
+			updates = dict(updates, properties=merged)
+		component.update(updates)
+		return self._put(f"controller/flow-analysis-rules/{rule_id}", {"revision": entity["revision"], "component": component})
+
+	def set_flow_analysis_rule_enabled(self, rule_id, enabled, version):
+		return self._put(f"controller/flow-analysis-rules/{rule_id}/run-status", {
+			"revision": {"version": version},
+			"state": "ENABLED" if enabled else "DISABLED",
+		})
+
+	def delete_flow_analysis_rule(self, rule_id, version):
+		return self._delete(f"controller/flow-analysis-rules/{rule_id}", params={"version": version, "disconnectedNodeAcknowledged": "false"})
+
+	def list_registry_clients(self):
+		return self._get("controller/registry-clients")
+
+	def list_parameter_providers(self):
+		return self._get("flow/parameter-providers")
+
+	def list_counters(self):
+		return self._get("counters")
+
+	def list_connectors(self):
+		return self._get("flow/connectors")

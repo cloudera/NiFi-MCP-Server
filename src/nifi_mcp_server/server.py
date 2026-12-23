@@ -344,6 +344,27 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			return _redact_sensitive(data)
 
 		@app.tool()
+		async def move_components_to_process_group(
+			source_group_id: str,
+			target_group_id: str,
+			processor_ids: str = "",
+			connection_ids: str = ""
+		) -> Dict[str, Any]:
+			"""Move existing components into another process group. **WRITE OPERATION** - Requires NIFI_READONLY=false.
+
+			Args:
+			source_group_id: Process group that currently contains the components
+			target_group_id: Process group to move them into
+			processor_ids: Comma-separated processor ids
+			connection_ids: Comma-separated connection ids. Include every connection between the moved components,
+			otherwise NiFi refuses the move.
+			"""
+			pids = [x.strip() for x in processor_ids.split(",") if x.strip()]
+			cids = [x.strip() for x in connection_ids.split(",") if x.strip()]
+			data = nifi.move_components_to_process_group(source_group_id, target_group_id, pids, cids)
+			return _redact_sensitive(data)
+
+		@app.tool()
 		async def delete_connection(connection_id: str, version: int) -> Dict[str, Any]:
 			"""Delete a connection. **WRITE OPERATION** - Requires NIFI_READONLY=false.
 			
@@ -510,8 +531,8 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			"""Delete a process group. **WRITE OPERATION** - Requires NIFI_READONLY=false.
 			
 			Prerequisites:
-			  - Process group must be empty (no processors, connections, or child groups)
-			  - All components must be stopped
+			  - All components in the group must be stopped
+			  - No FlowFiles may be queued (use empty_all_queues_in_process_group first)
 			
 			Use this to clean up empty organizational groups.
 			"""
@@ -715,6 +736,209 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			data = nifi.terminate_processor(processor_id, version)
 			return _redact_sensitive(data)
 	
+		# ===== UI-parity write tools: layout, annotations, flow import, queues =====
+
+		@app.tool()
+		async def reposition_component(component_type: str, component_id: str, x: float, y: float) -> Dict[str, Any]:
+			"""Move any component on the canvas. **WRITE OPERATION** - Requires NIFI_READONLY=false.
+
+			Args:
+				component_type: One of processor, input_port, output_port, label, funnel, process_group
+				component_id: The component ID
+				x: New X coordinate
+				y: New Y coordinate
+			"""
+			data = nifi.reposition_component(component_type, component_id, x, y)
+			return _redact_sensitive(data)
+
+		@app.tool()
+		async def update_connection(connection_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
+			"""Update a connection's settings. **WRITE OPERATION** - Requires NIFI_READONLY=false.
+
+			Merges the given fields into the connection component, e.g.:
+			name, bends ([{x,y}]), labelIndex, backPressureObjectThreshold,
+			backPressureDataSizeThreshold, flowFileExpiration, prioritizers,
+			loadBalanceStrategy, loadBalancePartitionAttribute, loadBalanceCompression.
+
+			Args:
+				connection_id: The connection ID
+				updates: Dictionary of connection component fields to change
+			"""
+			data = nifi.update_connection(connection_id, updates)
+			return _redact_sensitive(data)
+
+		@app.tool()
+		async def create_label(
+			process_group_id: str,
+			text: str,
+			x: float,
+			y: float,
+			width: float = 200.0,
+			height: float = 50.0,
+			style: Optional[Dict[str, str]] = None
+		) -> Dict[str, Any]:
+			"""Create a text label on the canvas. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			data = nifi.create_label(process_group_id, text, x, y, width, height, style)
+			return _redact_sensitive(data)
+
+		@app.tool()
+		async def update_label(
+			label_id: str,
+			text: Optional[str] = None,
+			x: Optional[float] = None,
+			y: Optional[float] = None,
+			width: Optional[float] = None,
+			height: Optional[float] = None,
+			style: Optional[Dict[str, str]] = None
+		) -> Dict[str, Any]:
+			"""Update a canvas label's text, position, size or style. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			data = nifi.update_label(label_id, text, x, y, width, height, style)
+			return _redact_sensitive(data)
+
+		@app.tool()
+		async def delete_label(label_id: str) -> Dict[str, Any]:
+			"""Delete a canvas label. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			data = nifi.delete_label(label_id)
+			return _redact_sensitive(data)
+
+		@app.tool()
+		async def create_funnel(process_group_id: str, x: float, y: float) -> Dict[str, Any]:
+			"""Create a funnel on the canvas to merge connections. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			data = nifi.create_funnel(process_group_id, x, y)
+			return _redact_sensitive(data)
+
+		@app.tool()
+		async def delete_funnel(funnel_id: str) -> Dict[str, Any]:
+			"""Delete a funnel. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			data = nifi.delete_funnel(funnel_id)
+			return _redact_sensitive(data)
+
+		@app.tool()
+		async def update_process_group_details(
+			process_group_id: str,
+			name: Optional[str] = None,
+			comments: Optional[str] = None,
+			x: Optional[float] = None,
+			y: Optional[float] = None
+		) -> Dict[str, Any]:
+			"""Update a process group's name, comments or canvas position. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			data = nifi.update_process_group_details(process_group_id, name, comments, x, y)
+			return _redact_sensitive(data)
+
+		@app.tool()
+		async def import_process_group(
+			parent_group_id: str,
+			flow_definition: str,
+			group_name: Optional[str] = None,
+			x: float = 0.0,
+			y: float = 0.0
+		) -> Dict[str, Any]:
+			"""Create a new process group from a flow definition JSON. **WRITE OPERATION** - Requires NIFI_READONLY=false.
+
+			This is the NiFi 2.x replacement for Templates: pass the JSON returned by
+			export_process_group() (or a saved flow definition file's contents).
+
+			Args:
+				parent_group_id: Process group that will contain the new group
+				flow_definition: Flow definition JSON string (flowContents / versionedFlowSnapshot)
+				group_name: Optional name override (defaults to the definition's flowContents.name)
+				x: X position of the new group
+				y: Y position of the new group
+			"""
+			data = nifi.import_process_group(parent_group_id, flow_definition, group_name, x, y)
+			return _redact_sensitive(data)
+
+		@app.tool()
+		async def empty_all_queues_in_process_group(process_group_id: str) -> Dict[str, Any]:
+			"""Drop all FlowFiles from every connection queue in a process group. **WRITE OPERATION** - Requires NIFI_READONLY=false.
+
+			WARNING: Permanently deletes queued FlowFiles. Waits until the drop request finishes.
+			"""
+			data = nifi.empty_all_queues_in_process_group(process_group_id)
+			return _redact_sensitive(data)
+
+		@app.tool()
+		async def purge_flow_history(end_date: str) -> Dict[str, Any]:
+			"""Delete flow configuration history before end_date. **WRITE OPERATION** - Requires NIFI_READONLY=false.
+
+			Args:
+				end_date: Date/time in 'MM/dd/yyyy HH:mm:ss' format (e.g. '01/01/2020 00:00:00')
+			"""
+			data = nifi.purge_flow_history(end_date)
+			return _redact_sensitive(data)
+		@app.tool()
+		async def create_reporting_task(
+			task_type: str,
+			bundle_group: str,
+			bundle_artifact: str,
+			bundle_version: str,
+			name: str,
+			properties: Optional[Dict[str, Any]] = None
+		) -> Dict[str, Any]:
+			"""Create a reporting task. **WRITE OPERATION** - Requires NIFI_READONLY=false.
+
+			Use get_extension_types('reporting_task') to find type/bundle values.
+			"""
+			data = nifi.create_reporting_task(task_type, bundle_group, bundle_artifact, bundle_version, name, properties)
+			return _redact_sensitive(data)
+		@app.tool()
+		async def update_reporting_task(task_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
+			"""Update a reporting task's fields (name, comments, properties...). **WRITE OPERATION** - Requires NIFI_READONLY=false.
+
+			Properties are merged into the existing properties map.
+			"""
+			data = nifi.update_reporting_task(task_id, updates)
+			return _redact_sensitive(data)
+		@app.tool()
+		async def set_reporting_task_state(task_id: str, state: str, version: int) -> Dict[str, Any]:
+			"""Start/stop/disable a reporting task. **WRITE OPERATION** - Requires NIFI_READONLY=false.
+
+			Args:
+				task_id: Reporting task id
+				state: RUNNING, STOPPED or DISABLED
+				version: Current revision version of the reporting task
+			"""
+			data = nifi.set_reporting_task_state(task_id, state, version)
+			return _redact_sensitive(data)
+		@app.tool()
+		async def delete_reporting_task(task_id: str, version: int) -> Dict[str, Any]:
+			"""Delete a reporting task. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			data = nifi.delete_reporting_task(task_id, version)
+			return _redact_sensitive(data)
+		@app.tool()
+		async def create_flow_analysis_rule(
+			rule_type: str,
+			bundle_group: str,
+			bundle_artifact: str,
+			bundle_version: str,
+			name: Optional[str] = None,
+			properties: Optional[Dict[str, Any]] = None
+		) -> Dict[str, Any]:
+			"""Create a flow analysis rule. **WRITE OPERATION** - Requires NIFI_READONLY=false.
+
+			Use get_extension_types('flow_analysis_rule') to find type/bundle values.
+			"""
+			data = nifi.create_flow_analysis_rule(rule_type, bundle_group, bundle_artifact, bundle_version, name, properties)
+			return _redact_sensitive(data)
+		@app.tool()
+		async def update_flow_analysis_rule(rule_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
+			"""Update a flow analysis rule's fields (properties...). **WRITE OPERATION** - Requires NIFI_READONLY=false.
+
+			Properties are merged into the existing properties map.
+			"""
+			data = nifi.update_flow_analysis_rule(rule_id, updates)
+			return _redact_sensitive(data)
+		@app.tool()
+		async def set_flow_analysis_rule_enabled(rule_id: str, enabled: bool, version: int) -> Dict[str, Any]:
+			"""Enable or disable a flow analysis rule. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			data = nifi.set_flow_analysis_rule_enabled(rule_id, enabled, version)
+			return _redact_sensitive(data)
+		@app.tool()
+		async def delete_flow_analysis_rule(rule_id: str, version: int) -> Dict[str, Any]:
+			"""Delete a flow analysis rule. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			data = nifi.delete_flow_analysis_rule(rule_id, version)
+			return _redact_sensitive(data)
+
 	# Read-only health monitoring tool (available even in readonly mode)
 	@app.tool()
 	async def get_flow_health_status(pg_id: str) -> Dict[str, Any]:
@@ -734,6 +958,102 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 		  - "Check for errors in my data ingestion group"
 		"""
 		data = nifi.get_flow_health_status(pg_id)
+		return _redact_sensitive(data)
+
+	@app.tool()
+
+	async def list_labels(process_group_id: str) -> Dict[str, Any]:
+		"""List all labels in a process group."""
+		data = nifi.list_labels(process_group_id)
+		return _redact_sensitive(data)
+
+	@app.tool()
+
+	async def list_funnels(process_group_id: str) -> Dict[str, Any]:
+		"""List all funnels in a process group."""
+		data = nifi.list_funnels(process_group_id)
+		return _redact_sensitive(data)
+
+	@app.tool()
+
+	async def export_process_group(
+		process_group_id: str,
+		include_referenced_services: bool = False,
+		include_component_state: bool = False
+	) -> Dict[str, Any]:
+		"""Export a process group as a flow definition JSON (NiFi 2.x Templates replacement).
+
+		The result can be saved to a file or passed to import_process_group().
+		Use process group id 'root' or the root group id for the whole flow.
+		"""
+		data = nifi.export_process_group(process_group_id, include_referenced_services, include_component_state)
+		return _redact_sensitive(data)
+
+	@app.tool()
+
+	async def get_flow_history(offset: int = 0, count: int = 20, source_id: Optional[str] = None) -> Dict[str, Any]:
+		"""Get flow configuration history actions (Flow Configuration History UI page).
+
+		Args:
+			offset: Result offset (0-based)
+			count: Number of actions to return
+			source_id: Optional component id filter
+		"""
+		data = nifi.get_flow_history(offset, count, source_id)
+		return _redact_sensitive(data)
+
+	@app.tool()
+
+	async def get_extension_types(kind: str) -> Dict[str, Any]:
+		"""Discover available extension types and bundles.
+
+		Args:
+			kind: One of processor, controller_service, reporting_task,
+				flow_analysis_rule, parameter_provider, connector, prioritizer, registry_client
+		"""
+		data = nifi.get_extension_types(kind)
+		return _redact_sensitive(data)
+
+	@app.tool()
+
+	async def list_reporting_tasks() -> Dict[str, Any]:
+		"""List reporting tasks (Controller Settings -> Reporting Tasks)."""
+		data = nifi.list_reporting_tasks()
+		return _redact_sensitive(data)
+
+	@app.tool()
+
+	async def list_flow_analysis_rules() -> Dict[str, Any]:
+		"""List flow analysis rules (Controller Settings -> Flow Analysis Rules)."""
+		data = nifi.list_flow_analysis_rules()
+		return _redact_sensitive(data)
+
+	@app.tool()
+
+	async def list_registry_clients() -> Dict[str, Any]:
+		"""List configured NiFi registry clients (Controller Settings -> Registry Clients)."""
+		data = nifi.list_registry_clients()
+		return _redact_sensitive(data)
+
+	@app.tool()
+
+	async def list_parameter_providers() -> Dict[str, Any]:
+		"""List parameter providers (Controller Settings -> Parameter Providers)."""
+		data = nifi.list_parameter_providers()
+		return _redact_sensitive(data)
+
+	@app.tool()
+
+	async def list_counters() -> Dict[str, Any]:
+		"""Get counters aggregate snapshot (legacy Counters page)."""
+		data = nifi.list_counters()
+		return _redact_sensitive(data)
+
+	@app.tool()
+
+	async def list_connectors() -> Dict[str, Any]:
+		"""List managed connectors (NiFi 2.x Connectors page)."""
+		data = nifi.list_connectors()
 		return _redact_sensitive(data)
 
 	return app
