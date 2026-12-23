@@ -961,21 +961,18 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 		return _redact_sensitive(data)
 
 	@app.tool()
-
 	async def list_labels(process_group_id: str) -> Dict[str, Any]:
 		"""List all labels in a process group."""
 		data = nifi.list_labels(process_group_id)
 		return _redact_sensitive(data)
 
 	@app.tool()
-
 	async def list_funnels(process_group_id: str) -> Dict[str, Any]:
 		"""List all funnels in a process group."""
 		data = nifi.list_funnels(process_group_id)
 		return _redact_sensitive(data)
 
 	@app.tool()
-
 	async def export_process_group(
 		process_group_id: str,
 		include_referenced_services: bool = False,
@@ -990,7 +987,6 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 		return _redact_sensitive(data)
 
 	@app.tool()
-
 	async def get_flow_history(offset: int = 0, count: int = 20, source_id: Optional[str] = None) -> Dict[str, Any]:
 		"""Get flow configuration history actions (Flow Configuration History UI page).
 
@@ -1003,7 +999,6 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 		return _redact_sensitive(data)
 
 	@app.tool()
-
 	async def get_extension_types(kind: str) -> Dict[str, Any]:
 		"""Discover available extension types and bundles.
 
@@ -1015,42 +1010,36 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 		return _redact_sensitive(data)
 
 	@app.tool()
-
 	async def list_reporting_tasks() -> Dict[str, Any]:
 		"""List reporting tasks (Controller Settings -> Reporting Tasks)."""
 		data = nifi.list_reporting_tasks()
 		return _redact_sensitive(data)
 
 	@app.tool()
-
 	async def list_flow_analysis_rules() -> Dict[str, Any]:
 		"""List flow analysis rules (Controller Settings -> Flow Analysis Rules)."""
 		data = nifi.list_flow_analysis_rules()
 		return _redact_sensitive(data)
 
 	@app.tool()
-
 	async def list_registry_clients() -> Dict[str, Any]:
 		"""List configured NiFi registry clients (Controller Settings -> Registry Clients)."""
 		data = nifi.list_registry_clients()
 		return _redact_sensitive(data)
 
 	@app.tool()
-
 	async def list_parameter_providers() -> Dict[str, Any]:
 		"""List parameter providers (Controller Settings -> Parameter Providers)."""
 		data = nifi.list_parameter_providers()
 		return _redact_sensitive(data)
 
 	@app.tool()
-
 	async def list_counters() -> Dict[str, Any]:
 		"""Get counters aggregate snapshot (legacy Counters page)."""
 		data = nifi.list_counters()
 		return _redact_sensitive(data)
 
 	@app.tool()
-
 	async def list_connectors() -> Dict[str, Any]:
 		"""List managed connectors (NiFi 2.x Connectors page)."""
 		data = nifi.list_connectors()

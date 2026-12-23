@@ -411,6 +411,14 @@ class NiFiClientParityTests(unittest.TestCase):
         self.assertEqual(self.session.calls[0][:2], ("POST", "process-groups/pg1/empty-all-connections-requests"))
         self.assertEqual(self.session.calls[1][:2], ("GET", "process-groups/pg1/empty-all-connections-requests/d2"))
 
+    @patch("nifi_mcp_server.client.time.sleep")
+    @patch("nifi_mcp_server.client.time.time")
+    def test_empty_connection_queue_times_out_with_error(self, mock_time, _sleep):
+        mock_time.side_effect = [0.0, 31.0]
+        self.session.handler = lambda m, p, k: {"dropRequest": {"id": "d3", "finished": False}}
+        with self.assertRaises(NiFiError):
+            self.client.empty_connection_queue("conn2")
+
 
 class DummyNiFi:
     pass

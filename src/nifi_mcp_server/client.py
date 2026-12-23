@@ -894,13 +894,13 @@ class NiFiClient:
 
 	def _poll_until(self, path, done, timeout=20.0, interval=0.3):
 		deadline = time.time() + timeout
-		data = {}
-		while time.time() < deadline:
+		while True:
 			data = self._get(path)
 			if done(data):
 				return data
+			if time.time() >= deadline:
+				raise NiFiError(f"Timed out after {timeout}s waiting for {path}")
 			time.sleep(interval)
-		return data
 
 	def reposition_component(self, component_type, component_id, x, y):
 		"""Reposition any canvas component by fetching its current entity and moving it."""
