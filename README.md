@@ -232,6 +232,54 @@ To enable write operations, set `NIFI_READONLY=false` in your configuration. The
 ![](/screenshots/nifi-version-check.png)
 
 
+## Flow Management & Canvas Tools (UI parity)
+
+These tools cover flow authoring operations that the NiFi canvas and Controller Settings UI expose,
+so an agent can manage flows without switching to the browser.
+
+**Canvas layout & annotations**
+
+- `reposition_component(component_type, component_id, x, y)` - move a processor, port, label, funnel or process group
+- `update_connection(connection_id, updates)` - merge connection settings (name, bends, back pressure, prioritizers, load balancing...)
+- `create_label` / `update_label` / `delete_label` / `list_labels`
+- `create_funnel` / `delete_funnel` / `list_funnels`
+- `update_process_group_details(process_group_id, name?, comments?, x?, y?)` - rename, comment and place a process group
+- `move_components_to_process_group(source_group_id, target_group_id, processor_ids, connection_ids)` - move existing components using the snippet API
+
+**Flow export / import (NiFi 2.x Templates replacement)**
+
+- `export_process_group(process_group_id, include_referenced_services?, include_component_state?)` - returns a flow definition JSON
+- `import_process_group(parent_group_id, flow_definition, group_name?, x?, y?)` - creates a new process group from a flow definition
+
+**Queues**
+
+- `empty_connection_queue(connection_id)` - drops the queue and waits for completion
+- `empty_all_queues_in_process_group(process_group_id)` - drops every queue in a group and waits for completion
+
+**Controller settings & history**
+
+- `get_extension_types(kind)` - discover extension types/bundles (`reporting_task`, `flow_analysis_rule`, `controller_service`, ...)
+- `list_reporting_tasks` / `create_reporting_task` / `update_reporting_task` / `set_reporting_task_state` / `delete_reporting_task`
+- `list_flow_analysis_rules` / `create_flow_analysis_rule` / `update_flow_analysis_rule` / `set_flow_analysis_rule_enabled` / `delete_flow_analysis_rule`
+- `get_flow_history(offset?, count?, source_id?)` / `purge_flow_history(end_date)` - flow configuration history
+- `list_registry_clients`, `list_parameter_providers`, `list_counters`, `list_connectors` - read-only views of Controller Settings
+
+**Not covered (UI-only or requires external setup)**
+
+- Version control / registry flow persistence (requires a NiFi Registry or Git registry client)
+- Cluster/node management and access policies/users (single-user NiFi does not expose tenant management)
+- Interactive canvas behaviour (drag, multi-select, snapping); coordinates can be set via REST
+- Connector, parameter provider and registry client creation/configuration (read-only listing only)
+- Reporting task / flow analysis rule property descriptors and bulletin clearing
+
+### Running the tests
+
+```
+python -m unittest discover -s tests -v
+```
+
+The unit tests use a fake HTTP session and do not require a running NiFi instance.
+
 ## License
 
 Apache License 2.0
